@@ -1,0 +1,283 @@
+import os
+import cv2
+import pandas as pd
+import numpy as np
+from glob import glob
+from ultralytics import YOLO
+
+# ============================================================
+# PATHS
+# ============================================================
+
+MODEL_PATH = r"C:\Users\KUNAL\Desktop\GROWTH_CRACK\runs\detect\runs\crack_detection-5\weights\best.pt"
+
+IMAGE_FOLDER = r"C:\Users\KUNAL\Desktop\GROWTH_CRACK\images\test"
+
+# Save everything in the same folder as best.pt
+OUTPUT_DIR = os.path.dirname(MODEL_PATH)
+
+# ============================================================
+# LOAD MODEL
+# ============================================================
+
+model = YOLO(MODEL_PATH)
+
+# ============================================================
+# CREATE OUTPUT FOLDERS
+# ============================================================
+
+ANNOTATED_FOLDER = os.path.join(OUTPUT_DIR, "annotated_frames")
+
+os.makedirs(ANNOTATED_FOLDER, exist_ok=True)
+
+# ============================================================
+# OUTPUT FILES
+# ============================================================
+
+DETECTION_CSV = os.path.join(OUTPUT_DIR, "yolo_detections.csv")
+
+BYTE_TRACK_INPUT_CSV = os.path.join(
+    OUTPUT_DIR,
+    "bytetrack_input.csv"
+)
+
+VIDEO_PATH = os.path.join(
+    OUTPUT_DIR,
+    "detection_video.mp4"
+)
+
+# ============================================================
+# GET TEST IMAGES
+# ============================================================
+
+image_paths = []
+
+for ext in ["*.jpg", "*.jpeg", "*.png", "*.bmp"]:
+    image_paths.extend(
+        glob(os.path.join(IMAGE_FOLDER, ext))
+    )
+
+image_paths = sorted(image_paths)
+
+if len(image_paths) == 0:
+    raise ValueError("No images found in test folder.")
+
+print(f"Found {len(image_paths)} images")
+
+# ============================================================
+# VIDEO SETUP
+# ============================================================
+
+first_image = cv2.imread(image_paths[0])
+
+height, width = first_image.shape[:2]
+
+fps = 10
+
+fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+
+video_writer = cv2.VideoWriter(
+    VIDEO_PATH,
+    fourcc,
+    fps,
+    (width, height)
+)
+
+# ============================================================
+# STORAGE LISTS
+# ============================================================
+
+detection_records = []
+
+bytetrack_records = []
+
+# ============================================================
+# RUN INFERENCE
+# ============================================================
+
+for frame_num, image_path in enumerate(image_paths, start=1):
+
+    print(f"Processing Frame {frame_num}")
+
+    # ------------------------------------
+    # Run YOLO
+    # ------------------------------------
+
+    results = model(image_path, verbose=False)
+
+    result = results[0]
+
+    # ------------------------------------
+    # Save annotated image
+    # ------------------------------------
+
+    annotated_frame = result.plot()
+
+    frame_name = f"frame_{frame_num:04d}.jpg"
+
+    annotated_path = os.path.join(
+        ANNOTATED_FOLDER,
+        frame_name
+    )
+
+    cv2.imwrite(
+        annotated_path,
+        annotated_frame
+    )
+
+    # ------------------------------------
+    # Add frame to video
+    # ------------------------------------
+
+    video_writer.write(
+        annotated_frame
+    )
+
+    # ------------------------------------
+    # Extract detections
+    # ------------------------------------
+
+    for det_id, box in enumerate(result.boxes):
+
+        # Bounding box coordinates
+
+        x1, y1, x2, y2 = (
+            box.xyxy[0]
+            .cpu()
+            .numpy()
+        )
+
+        # Confidence
+
+        confidence = float(
+            box.conf[0]
+            .cpu()
+            .numpy()
+        )
+
+        # Derived parameters
+
+        bbox_width = x2 - x1
+        bbox_height = y2 - y1
+
+        center_x = (x1 + x2) / 2
+        center_y = (y1 + y2) / 2
+
+        bbox_area = bbox_width * bbox_height
+
+        aspect_ratio = (
+            bbox_width / bbox_height
+            if bbox_height > 0
+            else 0
+        )
+
+        # =====================================
+        # Detailed Detection CSV
+        # =====================================
+
+        detection_records.append([
+            frame_num,
+            det_id,
+            x1,
+            y1,
+            x2,
+            y2,
+            bbox_width,
+            bbox_height,
+            center_x,
+            center_y,
+            bbox_area,
+            aspect_ratio,
+            confidence
+        ])
+
+        # =====================================
+        # ByteTrack Input CSV
+        # =====================================
+
+        bytetrack_records.append([
+            frame_num,
+            x1,
+            y1,
+            x2,
+            y2,
+            confidence
+        ])
+
+# ============================================================
+# CLOSE VIDEO
+# ============================================================
+
+video_writer.release()
+
+# ============================================================
+# SAVE DETAILED CSV
+# ============================================================
+
+detection_df = pd.DataFrame(
+    detection_records,
+    columns=[
+        "frame",
+        "detection_id",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "width",
+        "height",
+        "center_x",
+        "center_y",
+        "bbox_area",
+        "aspect_ratio",
+        "confidence"
+    ]
+)
+
+detection_df.to_csv(
+    DETECTION_CSV,
+    index=False
+)
+
+# ============================================================
+# SAVE BYTETRACK INPUT CSV
+# ============================================================
+
+bytetrack_df = pd.DataFrame(
+    bytetrack_records,
+    columns=[
+        "frame",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "confidence"
+    ]
+)
+
+bytetrack_df.to_csv(
+    BYTE_TRACK_INPUT_CSV,
+    index=False
+)
+
+# ============================================================
+# SUMMARY
+# ============================================================
+
+print("\n===================================")
+print("INFERENCE COMPLETE")
+print("===================================")
+
+print(f"Images Processed      : {len(image_paths)}")
+print(f"Total Detections      : {len(detection_records)}")
+
+print(f"\nDetailed CSV:")
+print(DETECTION_CSV)
+
+print(f"\nByteTrack CSV:")
+print(BYTE_TRACK_INPUT_CSV)
+
+print(f"\nAnnotated Frames:")
+print(ANNOTATED_FOLDER)
+
+print(f"\nDetection Video:")
+print(VIDEO_PATH)
